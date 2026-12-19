@@ -8,7 +8,6 @@ import {
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -23,32 +22,11 @@ import {
   CodexResetConfirmation,
   CodexResetCredits
 } from '../../status-bar/accounts/CodexResetCredits'
+import { formatCodexResetOutcomeNotice } from '../../status-bar/accounts/codex-reset-outcome-copy'
 import { formatResetCreditExpiry, ProviderIcon } from '../../status-bar/usage/provider-usage-labels'
 import { canOfferReset } from '../../status-bar/usage/usage-row-actions'
 
 type UsageResult = Extract<AgentSessionAccountUsage, { status: 'ok' }>
-
-function resetOutcomeNotice(outcome: CodexRateLimitResetOutcome): string {
-  switch (outcome) {
-    case 'reset':
-      return translate('components.native-chat.usage.outcome.reset', 'Codex limits were reset.')
-    case 'nothingToReset':
-      return translate(
-        'components.native-chat.usage.outcome.nothingToReset',
-        'Nothing to reset right now.'
-      )
-    case 'noCredit':
-      return translate(
-        'components.native-chat.usage.outcome.noCredit',
-        'No Codex reset credit is left on this account.'
-      )
-    case 'alreadyRedeemed':
-      return translate(
-        'components.native-chat.usage.outcome.alreadyRedeemed',
-        'That reset credit was already used.'
-      )
-  }
-}
 
 export function NativeChatAccountUsageCard({
   provider,
@@ -239,7 +217,7 @@ function ChatUsageReset({
       )
       attemptRef.current = null
       // A changed offer carries no outcome: the refreshed card shows the current offer.
-      onRefresh(reply?.outcome ? resetOutcomeNotice(reply.outcome) : null)
+      onRefresh(reply?.outcome ? formatCodexResetOutcomeNotice(reply.outcome) : null)
     } catch {
       setFailed(true)
     }

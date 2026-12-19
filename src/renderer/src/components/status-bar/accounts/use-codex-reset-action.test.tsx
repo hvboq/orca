@@ -1,14 +1,21 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ProviderRateLimits } from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
+import type {
+  CodexRateLimitResetOutcome,
+  ProviderRateLimits
+} from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
+import type { HostCodexResetCreditResult } from '@/runtime/provider-accounts/usage/runtime-codex-reset-credit-client'
 
 const mocks = vi.hoisted(() => {
   let resolveWrite: (() => void) | null = null
   let activeLocalAccountId: string | null = 'acct-a'
   return {
-    consume: vi.fn(async () => 'reset' as const),
-    consumeHost: vi.fn(async () => {}),
+    consume: vi.fn<() => Promise<CodexRateLimitResetOutcome>>(async () => 'reset'),
+    consumeHost: vi.fn<() => Promise<HostCodexResetCreditResult>>(async () => null),
+    toastSuccess: vi.fn(),
+    toastInfo: vi.fn(),
+    toastError: vi.fn(),
     hasUnansweredHost: false,
     get activeLocalAccountId() {
       return activeLocalAccountId
@@ -48,6 +55,13 @@ vi.mock('@/runtime/provider-accounts/usage/runtime-codex-reset-credit-client', (
   hasUnansweredHostCodexReset: () => mocks.hasUnansweredHost,
   hostSupportsCodexResetCredit: async () => true
 }))
+vi.mock('sonner', () => ({
+  toast: {
+    success: mocks.toastSuccess,
+    info: mocks.toastInfo,
+    error: mocks.toastError
+  }
+}))
 vi.mock('@/i18n/use-translate', () => ({
   useTranslate: () => (_key: string, fallback: string) => fallback
 }))
@@ -70,6 +84,9 @@ describe('useCodexResetAction', () => {
   beforeEach(() => {
     mocks.consume.mockClear()
     mocks.consumeHost.mockClear()
+    mocks.toastSuccess.mockClear()
+    mocks.toastInfo.mockClear()
+    mocks.toastError.mockClear()
     mocks.updateSettings.mockClear()
     mocks.activeLocalAccountId = 'acct-a'
     mocks.hasUnansweredHost = false
@@ -229,5 +246,69 @@ describe('useCodexResetAction', () => {
     act(() => result.current.handleResetMenuSelect())
     await act(() => result.current.handleConfirmReset())
     expect(result.current.resetFailed).toBe(false)
+  })
+
+  it('shows success, no-op, and error feedback for local and remote Codex reset outcomes', async () => {
+    const initialProps: { limits: ProviderRateLimits; hostId: string | null } = {
+      limits: codex(1),
+      hostId: null
+    }
+    const { result, rerender } = renderHook(
+      ({ limits, hostId }) => useCodexResetAction(limits, hostId, null, true),
+      { initialProps }
+    )
+
+    act(() => result.current.handleResetMenuSelect())
+    await act(() => result.current.handleConfirmReset())
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('Codex limits were reset.')
+
+    for (const [outcome, expected] of [
+      ['nothingToReset', 'Nothing to reset right now.'],
+      ['noCredit', 'No Codex reset credit is left on this account.'],
+      ['alreadyRedeemed', 'That reset credit was already used.']
+    ] as const) {
+      mocks.toastInfo.mockClear()
+      mocks.consume.mockResolvedValueOnce(outcome)
+      act(() => result.current.handleResetMenuSelect())
+      await act(() => result.current.handleConfirmReset())
+      expect(mocks.toastInfo).toHaveBeenCalledWith(expected)
+    }
+
+    mocks.toastError.mockClear()
+    mocks.activeLocalAccountId = null
+    mocks.consume.mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'rateLimits:consumeCodexResetCredit': Error: Codex reset failed: HTTP 503"
+      )
+    )
+    act(() => result.current.handleResetMenuSelect())
+    await act(() => result.current.handleConfirmReset())
+    expect(result.current.resetFailed).toBe(false)
+    expect(mocks.toastError).toHaveBeenCalledWith('Codex limits couldn’t be reset. Try again.', {
+      description: 'Codex reset failed: HTTP 503'
+    })
+
+    mocks.toastInfo.mockClear()
+    mocks.toastError.mockClear()
+    mocks.consumeHost.mockResolvedValueOnce({ outcome: 'noCredit' })
+    rerender({ limits: codex(1), hostId: 'env-1' })
+    act(() => result.current.handleResetMenuSelect())
+    await act(() => result.current.handleConfirmReset())
+    expect(mocks.toastInfo).toHaveBeenCalledWith('No Codex reset credit is left on this account.')
+
+    mocks.consumeHost.mockResolvedValueOnce({ rejectedBeforeProvider: true })
+    act(() => result.current.handleResetMenuSelect())
+    await act(() => result.current.handleConfirmReset())
+    expect(result.current.resetFailed).toBe(false)
+    expect(mocks.toastError).toHaveBeenCalledWith('Codex limits couldn’t be reset. Try again.')
+
+    mocks.toastError.mockClear()
+    mocks.consumeHost.mockRejectedValueOnce(new Error('host rejected'))
+    act(() => result.current.handleResetMenuSelect())
+    await act(() => result.current.handleConfirmReset())
+    expect(result.current.resetFailed).toBe(false)
+    expect(mocks.toastError).toHaveBeenCalledWith('Codex limits couldn’t be reset. Try again.', {
+      description: 'host rejected'
+    })
   })
 })

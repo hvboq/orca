@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ProviderRateLimits } from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
+import { toast } from 'sonner'
+import type {
+  CodexRateLimitResetOutcome,
+  ProviderRateLimits
+} from '../../../../../shared/agent-usage/rate-limits/rate-limit-types'
 import { isCodexUsageSignInRequired } from '../../../../../shared/agent-accounts/codex/codex-auth-errors'
 import {
   buildActiveCodexResetCreditExpectedScope,
@@ -11,19 +15,49 @@ import {
   hasUnansweredHostCodexReset,
   hostSupportsCodexResetCredit
 } from '@/runtime/provider-accounts/usage/runtime-codex-reset-credit-client'
+import { readIpcErrorMessage } from '@/runtime/errors/ipc-error'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '../../../store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { canOfferReset } from '../usage/usage-row-actions'
+import {
+  formatCodexResetFailureMessage,
+  formatCodexResetOutcomeNotice
+} from './codex-reset-outcome-copy'
 import { getCodexResetProjection } from './codex-switcher-projection'
 import { appStoreActions } from '@/store/actions'
 
-async function runResetAttempt(run: () => Promise<unknown>): Promise<boolean> {
+type CodexResetAttemptResult =
+  | { ok: true; outcome: CodexRateLimitResetOutcome | null; rejectedBeforeProvider?: boolean }
+  | { ok: false; error: unknown }
+
+async function runResetAttempt(
+  run: () => Promise<Omit<Extract<CodexResetAttemptResult, { ok: true }>, 'ok'>>
+): Promise<CodexResetAttemptResult> {
   try {
-    await run()
-    return true
-  } catch {
-    return false
+    return { ok: true, ...(await run()) }
+  } catch (error) {
+    return { ok: false, error }
+  }
+}
+
+function notifyCodexResetAttempt(result: CodexResetAttemptResult): void {
+  if (!result.ok) {
+    const title = formatCodexResetFailureMessage()
+    const detail = readIpcErrorMessage(result.error)
+    toast.error(title, detail && detail !== title ? { description: detail } : undefined)
+    return
+  }
+  if (result.outcome === 'reset') {
+    toast.success(formatCodexResetOutcomeNotice('reset'))
+    return
+  }
+  if (result.outcome !== null) {
+    toast.info(formatCodexResetOutcomeNotice(result.outcome))
+    return
+  }
+  if (result.rejectedBeforeProvider) {
+    toast.error(formatCodexResetFailureMessage())
   }
 }
 
@@ -146,13 +180,22 @@ export function useCodexResetAction(
     const attemptScopeKey = resetScopeKey
     setIsRedeemingReset(true)
     setFailedScopeKey(null)
-    const succeeded = await runResetAttempt(() =>
-      hostEnvironmentId
-        ? consumeHostCodexResetCredit(hostEnvironmentId, scope)
-        : consumeLocalResetCredit()
-    )
+    const result = await runResetAttempt(async () => {
+      if (hostEnvironmentId) {
+        const reply = await consumeHostCodexResetCredit(hostEnvironmentId, scope)
+        if (reply && 'outcome' in reply) {
+          return { outcome: reply.outcome }
+        }
+        if (reply && 'rejectedBeforeProvider' in reply) {
+          return { outcome: null, rejectedBeforeProvider: true }
+        }
+        return { outcome: null }
+      }
+      return { outcome: await consumeLocalResetCredit() }
+    })
+    notifyCodexResetAttempt(result)
     if (mountedRef.current) {
-      setFailedScopeKey(succeeded ? null : attemptScopeKey)
+      setFailedScopeKey(result.ok ? null : attemptScopeKey)
       setIsRedeemingReset(false)
     }
   }
